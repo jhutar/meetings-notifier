@@ -80,6 +80,9 @@ class Event:
         self.dialog_shown = False
         self.alert_started = False
 
+    def __str__(self):
+        return f"<{self.summary} ({self.start.isoformat()})>"
+
     def update(self, summary, start):
         """Refresh event data; moved event resets the dismissal."""
         self.summary = summary
@@ -296,7 +299,7 @@ class MeetingsNotifier:
 
     def inject_test_event(self):
         """Add a fake event starting in 61 seconds to demo dialogs and alerts."""
-        start = datetime.datetime.now() + datetime.timedelta(seconds=61)
+        start = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=61)
         event = Event("test-event", "TEST event (--test)", start)
         self.events[event.id] = event
         log.info(f"Injected test event {event}")
