@@ -24,6 +24,9 @@ from gi.repository import GLib, Gtk
 
 APP_NAME = "meetings-notifier"
 CONFIG_PATH = os.path.expanduser(f"~/.config/{APP_NAME}/config")
+DEFAULT_SOUND_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "assets", "alert.wav"
+)
 POLL_SECONDS = 600
 DIALOG_BEFORE_START = 60   # seconds before event start to show the dialog
 ALERT_GAP_SECONDS = 1      # gap between alert sound plays
@@ -33,8 +36,8 @@ DEFAULT_CONFIG = {
     "sound": {
         "sink": "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink",
         "volume": "0.3",
-        "file": "/usr/share/sounds/alsa/Front_Center.wav",
-        "plays": "5",
+        "file": DEFAULT_SOUND_FILE,
+        "plays": "3",
     },
 }
 
