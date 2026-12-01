@@ -30,8 +30,8 @@ On first run a default config is created in
     [sound]
     sink = alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink
     volume = 0.3
-    file = /usr/share/sounds/alsa/Front_Center.wav
-    plays = 5
+    file = /home/<user>/<where_is_your_checkout>/meetings-notifier/assets/alert.wav
+    plays = 3
 
 Find your external speakers sink name with:
 
@@ -43,3 +43,9 @@ Run
     ./meetings_notifier.py
 
 Use `-v` for debug logging.
+
+Alert sound
+-----------
+
+Great alert sound in this repo was recorded by AlphaDarkWolf and downloaded from
+[freesound.org](https://freesound.org/people/AlphaDarkWolf/sounds/591109/), thank you!
