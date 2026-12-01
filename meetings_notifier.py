@@ -279,6 +279,13 @@ class MeetingsNotifier:
                 log.info(f"Started alert for {event}")
         return True   # keep the GLib timer running
 
+    def inject_test_event(self):
+        """Add a fake event starting in 61 seconds to demo dialogs and alerts."""
+        start = datetime.datetime.now() + datetime.timedelta(seconds=61)
+        event = Event("test-event", "TEST event (--test)", start)
+        self.events[event.id] = event
+        log.info(f"Injected test event {event}")
+
     def on_dismiss(self, event):
         """Stop caring about the meeting: mark dismissed and stop its alert."""
         event.dismissed = True
@@ -291,6 +298,11 @@ class MeetingsNotifier:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="inject a test event starting in 61 seconds",
+    )
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -301,6 +313,8 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
     app = MeetingsNotifier(load_config())
+    if args.test:
+        app.inject_test_event()
     app.refresh()
     GLib.timeout_add_seconds(POLL_SECONDS, app.refresh)
     GLib.timeout_add_seconds(1, app.check)
