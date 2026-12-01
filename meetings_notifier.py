@@ -29,6 +29,7 @@ DEFAULT_SOUND_FILE = os.path.join(
 )
 POLL_SECONDS = 600
 DIALOG_BEFORE_START = 60   # seconds before event start to show the dialog
+LATE_ALERT_SECONDS = 600    # max event start age to still alert on startup
 ALERT_GAP_SECONDS = 1      # gap between alert sound plays
 
 DEFAULT_CONFIG = {
@@ -292,7 +293,17 @@ class MeetingsNotifier:
                 MeetingDialog(event, self.on_dismiss)
                 log.info(f"Shown dialog for {event}")
             elif until_start <= 0 and not event.alert_started:
+                # Event already started (e.g. app launched mid-meeting): alert
+                # only if recent enough, otherwise ignore the event for good.
+                if -until_start > LATE_ALERT_SECONDS:
+                    event.alert_started = True
+                    log.info(f"Ignoring {event}, started too long ago")
+                    continue
                 event.alert_started = True
+                if not event.dialog_shown:
+                    event.dialog_shown = True
+                    MeetingDialog(event, self.on_dismiss)
+                    log.info(f"Shown dialog for {event} (already started)")
                 alert = Alert(
                     self._sound["sink"],
                     self._sound["volume"],
