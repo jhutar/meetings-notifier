@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Notify about upcoming Google Calendar meetings.
+
+Fetches events via the `gws` CLI every ~10 minutes, shows a dialog on all
+workspaces one minute before an event starts, and plays an alert sound on
+external speakers when the event starts, unless the dialog was dismissed.
+"""
+
+import argparse
+import configparser
+import datetime
+import json
+import logging
+import os
+import signal
+import subprocess
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+APP_NAME = "meetings-notifier"
+CONFIG_PATH = os.path.expanduser(f"~/.config/{APP_NAME}/config")
+POLL_SECONDS = 600
+DIALOG_BEFORE_START = 60   # seconds before event start to show the dialog
+ALERT_GAP_SECONDS = 1      # gap between alert sound plays
+
+DEFAULT_CONFIG = {
+    "calendar": {"id": "jhutar@redhat.com"},
+    "sound": {
+        "sink": "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink",
+        "volume": "0.3",
+        "file": "/usr/share/sounds/alsa/Front_Center.wav",
+        "plays": "5",
+    },
+}
+
+log = logging.getLogger(APP_NAME)
+
+
+def load_config():
+    """Read config file, creating it with defaults if missing."""
+    config = configparser.ConfigParser()
+    if not os.path.exists(CONFIG_PATH):
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+        config.read_dict(DEFAULT_CONFIG)
+        with open(CONFIG_PATH, "w") as fd:
+            config.write(fd)
+        log.info(f"Created default config {CONFIG_PATH}")
+    else:
+        config.read(CONFIG_PATH)
+    return config
+
+
+class Event:
+    """A calendar event we care about, plus its notification state."""
+
+    def __init__(self, event_id, summary, start):
+        self.id = event_id
+        self.summary = summary
+        self.start = start
+        self.dismissed = False
+        self.dialog_shown = False
+        self.alert_started = False
+
+    def update(self, summary, start):
+        """Refresh event data; moved event resets the dismissal."""
+        self.summary = summary
+        if self.start != start:
+            self.start = start
+            self.dismissed = False
+
+
+class MeetingDialog(Gtk.Window):
+    """Dialog shown on all workspaces with a Dismiss button."""
+
+    def __init__(self, event, on_dismiss):
+        super().__init__(title=f"Meeting: {event.summary}")
+        self.set_default_size(350, 100)
+        self.stick()
+        self.set_keep_above(True)
+        self.set_urgency_hint(True)
+        self.set_skip_taskbar_hint(False)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(15)
+        label = Gtk.Label()
+        label.set_markup(
+            f"<b>{GLib.markup_escape_text(event.summary)}</b>\n"
+            f"Starts at {event.start.astimezone().strftime('%H:%M')}"
+        )
+        box.pack_start(label, True, True, 0)
+
+        button = Gtk.Button(label="Dismiss")
+        button.connect("clicked", self.on_dismiss_clicked, event, on_dismiss)
+        box.pack_start(button, False, False, 0)
+
+        self.add(box)
+        self.show_all()
+
+    def on_dismiss_clicked(self, button, event, on_dismiss):
+        """Handle the Dismiss button: stop caring about this meeting."""
+        on_dismiss(event)
+        self.close()
+
+
+class Alert(threading.Thread):
+    """Play the alert sound a configured number of times on external speakers."""
+
+    def __init__(self, sink, volume, sound_file, plays):
+        super().__init__(daemon=True)
+        self._sink = sink
+        self._volume = int(float(volume) * 100)
+        self._sound_file = sound_file
+        self._plays = plays
+        self._stop = threading.Event()
+        self._proc = None
+        self._old_volume = None
+        self._old_mute = None
+
+    def run(self):
+        """Play the alert, restoring sink volume and mute state afterwards."""
+        try:
+            self._prepare_sink()
+            for _ in range(self._plays):
+                if self._stop.is_set():
+                    break
+                self._play_once()
+                self._stop.wait(ALERT_GAP_SECONDS)
+        finally:
+            self._restore_sink()
+
+    def _run_pactl(self, *args):
+        """Run a pactl command, returning its stdout."""
+        result = subprocess.run(
+            ["pactl", *args], capture_output=True, text=True, check=True
+        )
+        return result.stdout
+
+    def _prepare_sink(self):
+        """Unmute the sink and set the alert volume, remembering old state."""
+        try:
+            self._old_mute = "yes" in self._run_pactl("get-sink-mute", self._sink)
+            volume_out = self._run_pactl("get-sink-volume", self._sink)
+            self._old_volume = volume_out.split("%")[0].split()[-1]
+            self._run_pactl("set-sink-mute", self._sink, "0")
+            self._run_pactl("set-sink-volume", self._sink, f"{self._volume}%")
+        except (subprocess.CalledProcessError, IndexError) as e:
+            log.warning(f"Can not set up sink {self._sink}: {e}")
+
+    def _restore_sink(self):
+        """Restore sink volume and mute state saved by _prepare_sink."""
+        if self._old_volume is None:
+            return
+        try:
+            self._run_pactl("set-sink-volume", self._sink, f"{self._old_volume}%")
+            self._run_pactl(
+                "set-sink-mute", self._sink, "1" if self._old_mute else "0"
+            )
+        except subprocess.CalledProcessError as e:
+            log.warning(f"Can not restore sink {self._sink}: {e}")
+
+    def _play_once(self):
+        """Play the sound file once on the configured sink."""
+        try:
+            self._proc = subprocess.Popen(
+                ["pw-play", "--target", self._sink, self._sound_file]
+            )
+            self._proc.wait()
+        except OSError as e:
+            log.warning(f"Can not play alert sound: {e}")
+        finally:
+            self._proc = None
+
+    def stop(self):
+        """Stop the alert early (Dismiss clicked)."""
+        self._stop.set()
+        if self._proc is not None:
+            self._proc.terminate()
+
+
+class MeetingsNotifier:
+    """Main application: fetch events, show dialogs, run alerts."""
+
+    def __init__(self, config):
+        self._cal_id = config["calendar"]["id"]
+        self._sound = config["sound"]
+        self.events = {}
+        self._alerts = {}
+
+    # Calendar
+
+    def refresh(self):
+        """Fetch events for the next hour via gws and update the event list."""
+        try:
+            items = self._fetch_events()
+        except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as e:
+            log.warning(f"Calendar fetch failed, will retry next cycle: {e}")
+            return True
+        for item in items:
+            if self._wanted(item):
+                self._add_event(item)
+        return True   # keep the GLib timer running
+
+    def _fetch_events(self):
+        """Call gws to list events from now to one hour ahead."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        params = {
+            "calendarId": self._cal_id,
+            "singleEvents": True,
+            "maxResults": 50,
+            "timeMin": now.isoformat(),
+            "timeMax": (now + datetime.timedelta(hours=1)).isoformat(),
+        }
+        items = []
+        while True:
+            result = subprocess.run(
+                ["gws", "calendar", "events", "list", "--params", json.dumps(params)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data = json.loads(result.stdout)
+            items += data.get("items", [])
+            if "nextPageToken" not in data:
+                return items
+            params["pageToken"] = data["nextPageToken"]
+
+    @staticmethod
+    def _wanted(event):
+        """Check event is confirmed, has exact start and we attend it."""
+        if event.get("status") != "confirmed":
+            return False
+        if event.get("eventType") in ("workingLocation", "outOfOffice"):
+            return False
+        if "dateTime" not in event.get("start", {}):
+            return False   # skip all-day events
+        created_by_me = event.get("creator", {}).get("self", False)
+        accepted = any(
+            attendee.get("self") and attendee.get("responseStatus") == "accepted"
+            for attendee in event.get("attendees", [])
+        )
+        return created_by_me or accepted
+
+    def _add_event(self, item):
+        """Store a fetched event, or update an already known one."""
+        start = datetime.datetime.fromisoformat(item["start"]["dateTime"])
+        if item["id"] in self.events:
+            self.events[item["id"]].update(item["summary"], start)
+        else:
+            self.events[item["id"]] = Event(item["id"], item["summary"], start)
+            log.info(f"Loaded event {self.events[item['id']]}")
+
+    # Dialogs and alerts
+
+    def check(self):
+        """Show dialogs for events starting soon and start alerts on time."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for event in list(self.events.values()):
+            if event.dismissed:
+                continue
+            until_start = (event.start - now).total_seconds()
+            if 0 < until_start <= DIALOG_BEFORE_START and not event.dialog_shown:
+                event.dialog_shown = True
+                MeetingDialog(event, self.on_dismiss)
+                log.info(f"Shown dialog for {event}")
+            elif until_start <= 0 and not event.alert_started:
+                event.alert_started = True
+                alert = Alert(
+                    self._sound["sink"],
+                    self._sound["volume"],
+                    self._sound["file"],
+                    int(self._sound["plays"]),
+                )
+                self._alerts[event.id] = alert
+                alert.start()
+                log.info(f"Started alert for {event}")
+        return True   # keep the GLib timer running
+
+    def on_dismiss(self, event):
+        """Stop caring about the meeting: mark dismissed and stop its alert."""
+        event.dismissed = True
+        alert = self._alerts.get(event.id)
+        if alert is not None:
+            alert.stop()
+        log.info(f"Dismissed {event}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+
+    # Handle pressing Ctrl+C properly, ignored by default
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    app = MeetingsNotifier(load_config())
+    app.refresh()
+    GLib.timeout_add_seconds(POLL_SECONDS, app.refresh)
+    GLib.timeout_add_seconds(1, app.check)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

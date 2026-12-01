@@ -1,41 +1,45 @@
 Meetings notifier
 =================
 
-System requirements
--------------------
+Shows a dialog on all desktops/workspaces one minute before a Google
+Calendar meeting starts. If not dismissed, plays an alert sound on
+external speakers when the meeting starts (5 times, stops early on
+Dismiss).
 
-To run without virtual environment on Fedora:
+Only events from the configured calendar where you are an accepted
+attendee or the creator are considered.
 
-    dnf install python3-pygame python3-google-api-client python3-oauth2client
+System requirements (Fedora)
+--------------------
 
-Development
------------
+    dnf install python3-gobject pipewire-utils gws
 
-To run locally, e.g. from git checkout:
+* `pactl` and `pw-play` come from `pipewire-utils`
+* `gws` is the Google Workspace CLI (https://github.com/jhutar/google-workspace-cli),
+  log in once with `gws auth login`
 
-    python -m meetings_notifier
+Configuration
+-------------
 
-Get credentials to access Google Calendar
------------------------------------------
+On first run a default config is created in
+`~/.config/meetings-notifier/config`:
 
-First, go to Google Cloud console, create project "Meetings notifier" and switch to it:
+    [calendar]
+    id = jhutar@redhat.com
 
-    https://console.cloud.google.com/
+    [sound]
+    sink = alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink
+    volume = 0.3
+    file = /usr/share/sounds/alsa/Front_Center.wav
+    plays = 5
 
-Click "Apis and Services" to go to it's properties and then click "Credentials":
+Find your external speakers sink name with:
 
-    https://console.cloud.google.com/apis/credentials?project=meetings-notifier
+    pactl list short sinks
 
-Click "Configure consent screen" and then followed the wizzard and selected external application (because I'm not Google Workspace user, otherwise I would go with internal). It was bit painfull to be able to go to next step - either filling all the fields helped or Console page refresh.
+Run
+---
 
-Once you created the client, open it in the console and download it's secret. You will get file like `client_secret_...-....apps.googleusercontent.com.json`.
+    ./meetings_notifier.py
 
-Then I went to "Clients" menu and created "OAuth 2.0 Client IDs" client:
-
-    Application type: Desktop app
-
-Then in "Data Access" clicked "Add or remove scopes" and used "Manually add scopes" to add:
-
-    https://www.googleapis.com/auth/calendar.events.readonly
-
-Then in "Enabled APIs & services" find "Google Caledar API", click it and enable it.
+Use `-v` for debug logging.

@@ -1,11 +1,5 @@
 # Vim swap files
 .*.swp
 
-# Ignore __pycache__
+# Python cache
 __pycache__/
-
-# My Google client API secret
-client_secret.json
-
-# Application credential cache
-token.json
