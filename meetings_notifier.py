@@ -12,6 +12,7 @@ import datetime
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -38,6 +39,20 @@ DEFAULT_CONFIG = {
 }
 
 log = logging.getLogger(APP_NAME)
+
+
+REQUIRED_BINARIES = ("gws", "pactl", "pw-play")
+
+
+def check_binaries():
+    """Fail fast if any required external binary is not available."""
+    missing = [b for b in REQUIRED_BINARIES if shutil.which(b) is None]
+    if missing:
+        raise SystemExit(
+            "Missing required binaries: "
+            + ", ".join(missing)
+            + " (on Fedora: dnf install pipewire-utils gws)"
+        )
 
 
 def load_config():
@@ -311,6 +326,8 @@ def main():
 
     # Handle pressing Ctrl+C properly, ignored by default
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    check_binaries()
 
     app = MeetingsNotifier(load_config())
     if args.test:
