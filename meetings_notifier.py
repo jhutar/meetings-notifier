@@ -234,6 +234,8 @@ class MeetingsNotifier:
         }
         items = []
         while True:
+            log.info(f"Querying calendar {self._cal_id} via gws (timeMin={params['timeMin']}, timeMax={params['timeMax']})")
+            log.debug(f"gws params: {params}")
             result = subprocess.run(
                 ["gws", "calendar", "events", "list", "--params", json.dumps(params)],
                 capture_output=True,
@@ -243,7 +245,9 @@ class MeetingsNotifier:
             data = json.loads(result.stdout)
             items += data.get("items", [])
             if "nextPageToken" not in data:
+                log.info(f"gws returned {len(items)} event(s)")
                 return items
+            log.info(f"gws page done, {len(items)} event(s) so far, fetching next page")
             params["pageToken"] = data["nextPageToken"]
 
     @staticmethod
