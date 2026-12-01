@@ -3,6 +3,3 @@
 
 # Python cache
 __pycache__/
-# Python/uv artifacts
-dist/
-.venv/
