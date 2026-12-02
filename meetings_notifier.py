@@ -24,6 +24,10 @@ from gi.repository import GLib, Gtk
 
 APP_NAME = "meetings-notifier"
 CONFIG_PATH = os.path.expanduser(f"~/.config/{APP_NAME}/config")
+STATE_DIR = os.environ.get(
+    "XDG_STATE_HOME", os.path.expanduser("~/.local/state")
+)
+LOG_PATH = os.path.join(STATE_DIR, APP_NAME, f"{APP_NAME}.log")
 DEFAULT_SOUND_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "assets", "alert.wav"
 )
@@ -333,17 +337,43 @@ class MeetingsNotifier:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="log INFO and up to the console",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="log DEBUG and up to the console",
+    )
     parser.add_argument(
         "--test",
         action="store_true",
         help="inject a test event starting in 61 seconds",
     )
     args = parser.parse_args()
+
+    # Always log DEBUG and up to a file, console verbosity depends on options.
+    os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+    log_format = "%(asctime)s %(levelname)s %(message)s"
+    file_handler = logging.FileHandler(LOG_PATH)
+    file_handler.setLevel(logging.DEBUG)
+    file_handler.setFormatter(logging.Formatter(log_format))
+    console_handler = logging.StreamHandler()
+    if args.debug:
+        console_handler.setLevel(logging.DEBUG)
+    elif args.verbose:
+        console_handler.setLevel(logging.INFO)
+    else:
+        console_handler.setLevel(logging.WARNING)
+    console_handler.setFormatter(logging.Formatter(log_format))
     logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
+        level=logging.DEBUG,
+        handlers=[file_handler, console_handler],
     )
+    log.info(f"Logging to file {LOG_PATH}")
 
     # Handle pressing Ctrl+C properly, ignored by default
     signal.signal(signal.SIGINT, signal.SIG_DFL)

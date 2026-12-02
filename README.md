@@ -51,7 +51,10 @@ Run
 
     ./meetings_notifier.py
 
-Use `-v` for debug logging, or `--test` to inject a demo event starting
+Use `-v` for INFO logging or `--debug` for DEBUG logging on the
+console. No matter the options, DEBUG logging always goes to
+`~/.local/state/meetings-notifier/meetings-notifier.log`.
+Use `--test` to inject a demo event starting
 in 61 seconds to see the dialog and the alert in action.
 
 Alert sound
