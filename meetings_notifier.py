@@ -11,6 +11,7 @@ import configparser
 import datetime
 import json
 import logging
+import logging.handlers
 import os
 import shutil
 import signal
@@ -358,7 +359,9 @@ def main():
     # Always log DEBUG and up to a file, console verbosity depends on options.
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
     log_format = "%(asctime)s %(levelname)s %(message)s"
-    file_handler = logging.FileHandler(LOG_PATH)
+    file_handler = logging.handlers.RotatingFileHandler(
+        LOG_PATH, maxBytes=1_000_000, backupCount=2
+    )
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter(log_format))
     console_handler = logging.StreamHandler()
