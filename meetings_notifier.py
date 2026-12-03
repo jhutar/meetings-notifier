@@ -226,9 +226,22 @@ class MeetingsNotifier:
         except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as e:
             log.warning(f"Calendar fetch failed, will retry next cycle: {e}")
             return True
+        wanted = {}
         for item in items:
             if self._wanted(item):
-                self._add_event(item)
+                wanted[item["id"]] = item
+        for item in wanted.values():
+            self._add_event(item)
+        # Drop events we no longer care about: declined, cancelled, deleted
+        # or simply gone from the calendar.
+        for event_id in list(self.events):
+            if event_id in wanted:
+                continue
+            event = self.events.pop(event_id)
+            alert = self._alerts.pop(event_id, None)
+            if alert is not None:
+                alert.stop()
+            log.info(f"Removed event {event} (declined, cancelled or gone)")
         return True   # keep the GLib timer running
 
     def _fetch_events(self):
@@ -268,10 +281,15 @@ class MeetingsNotifier:
             return False
         if "dateTime" not in event.get("start", {}):
             return False   # skip all-day events
+        self_attendee = next(
+            (a for a in event.get("attendees", []) if a.get("self")), None
+        )
+        if self_attendee is not None and self_attendee.get("responseStatus") == "declined":
+            return False   # we rejected it, even if we created it
         created_by_me = event.get("creator", {}).get("self", False)
-        accepted = any(
-            attendee.get("self") and attendee.get("responseStatus") == "accepted"
-            for attendee in event.get("attendees", [])
+        accepted = (
+            self_attendee is not None
+            and self_attendee.get("responseStatus") == "accepted"
         )
         return created_by_me or accepted
 
@@ -384,9 +402,9 @@ def main():
     check_binaries()
 
     app = MeetingsNotifier(load_config())
+    app.refresh()
     if args.test:
         app.inject_test_event()
-    app.refresh()
     GLib.timeout_add_seconds(POLL_SECONDS, app.refresh)
     GLib.timeout_add_seconds(1, app.check)
     Gtk.main()
