@@ -237,12 +237,44 @@ class MeetingsNotifier:
         for event_id in list(self.events):
             if event_id in wanted:
                 continue
-            event = self.events.pop(event_id)
-            alert = self._alerts.pop(event_id, None)
-            if alert is not None:
-                alert.stop()
-            log.info(f"Removed event {event} (declined, cancelled or gone)")
+            self._forget_event(event_id, "declined, cancelled or gone")
         return True   # keep the GLib timer running
+
+    def _forget_event(self, event_id, reason):
+        """Drop a tracked event and stop its alert, if any."""
+        event = self.events.pop(event_id)
+        alert = self._alerts.pop(event_id, None)
+        if alert is not None:
+            alert.stop()
+        log.info(f"Removed event {event} ({reason})")
+
+    def _event_still_on_calendar(self, event):
+        """Re-check a single event via gws to catch late deletions.
+
+        Returns False only when the event is gone or cancelled; on other
+        errors (network, auth) assume it still exists so we never miss a
+        real meeting.
+        """
+        params = {"calendarId": self._cal_id, "eventId": event.id}
+        try:
+            result = subprocess.run(
+                [
+                    "gws", "calendar", "events", "get",
+                    "--params", json.dumps(params),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return json.loads(result.stdout).get("status") == "confirmed"
+        except subprocess.CalledProcessError as e:
+            if "Not Found" in e.stderr:
+                return False
+            log.warning(f"Can not re-check {event}, assuming it exists: {e}")
+            return True
+        except (json.JSONDecodeError, OSError) as e:
+            log.warning(f"Can not re-check {event}, assuming it exists: {e}")
+            return True
 
     def _fetch_events(self):
         """Call gws to list events from now to one hour ahead."""
@@ -312,6 +344,9 @@ class MeetingsNotifier:
                 continue
             until_start = (event.start - now).total_seconds()
             if 0 < until_start <= DIALOG_BEFORE_START and not event.dialog_shown:
+                if not self._event_still_on_calendar(event):
+                    self._forget_event(event.id, "deleted before the dialog")
+                    continue
                 event.dialog_shown = True
                 MeetingDialog(event, self.on_dismiss)
                 log.info(f"Shown dialog for {event}")
@@ -321,6 +356,9 @@ class MeetingsNotifier:
                 if -until_start > LATE_ALERT_SECONDS:
                     event.alert_started = True
                     log.info(f"Ignoring {event}, started too long ago")
+                    continue
+                if not self._event_still_on_calendar(event):
+                    self._forget_event(event.id, "deleted before the alert")
                     continue
                 event.alert_started = True
                 if not event.dialog_shown:
