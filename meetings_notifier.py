@@ -251,9 +251,9 @@ class MeetingsNotifier:
     def _event_still_on_calendar(self, event):
         """Re-check a single event via gws to catch late deletions.
 
-        Returns False only when the event is gone or cancelled; on other
-        errors (network, auth) assume it still exists so we never miss a
-        real meeting.
+        Returns False only when the event is gone, cancelled or unwanted;
+        on other errors (network, auth) assume it still exists so we
+        never miss a real meeting.
         """
         params = {"calendarId": self._cal_id, "eventId": event.id}
         try:
@@ -266,7 +266,8 @@ class MeetingsNotifier:
                 text=True,
                 check=True,
             )
-            return json.loads(result.stdout).get("status") == "confirmed"
+            data = json.loads(result.stdout)
+            return self._wanted(data)
         except subprocess.CalledProcessError as e:
             if "Not Found" in e.stderr:
                 return False
@@ -345,7 +346,7 @@ class MeetingsNotifier:
             until_start = (event.start - now).total_seconds()
             if 0 < until_start <= DIALOG_BEFORE_START and not event.dialog_shown:
                 if not self._event_still_on_calendar(event):
-                    self._forget_event(event.id, "deleted before the dialog")
+                    self._forget_event(event.id, "deleted, declined or changed")
                     continue
                 event.dialog_shown = True
                 MeetingDialog(event, self.on_dismiss)
@@ -358,7 +359,7 @@ class MeetingsNotifier:
                     log.info(f"Ignoring {event}, started too long ago")
                     continue
                 if not self._event_still_on_calendar(event):
-                    self._forget_event(event.id, "deleted before the alert")
+                    self._forget_event(event.id, "deleted, declined or changed")
                     continue
                 event.alert_started = True
                 if not event.dialog_shown:
